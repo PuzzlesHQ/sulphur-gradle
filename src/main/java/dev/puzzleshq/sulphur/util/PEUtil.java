@@ -1,5 +1,7 @@
 package dev.puzzleshq.sulphur.util;
 
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.util.Locale;
 
 /**
@@ -84,35 +86,17 @@ public final class PEUtil {
     }
 
     /**
-     * Determines whether the supplied PE binary is compatible with the
-     * architecture reported by the currently running JVM.
+     * Determines whether a PE binary is compatible with the current JVM
+     * architecture, reading directly from a file.
      *
-     * <p>The architecture is obtained from the PE COFF machine identifier
-     * and compared against the JVM's {@code os.arch} system property.</p>
-     *
-     * <p>Recognized JVM architecture identifiers include:</p>
-     * <ul>
-     *     <li>{@code x86}, {@code i386}, {@code i486}, {@code i586},
-     *     {@code i686}</li>
-     *     <li>{@code amd64}, {@code x86_64}</li>
-     *     <li>{@code arm}, {@code arm32}</li>
-     *     <li>{@code aarch64}, {@code arm64}</li>
-     * </ul>
-     *
-     * <p>This is an architecture equality check, not a complete test of
-     * whether Windows can execute the binary. It does not account for
-     * operating-system emulation or compatibility layers.</p>
-     *
-     * @param header Binary header bytes to inspect.
-     * @param length Number of valid bytes contained in {@code header}.
-     *
-     * @return {@code true} if the PE architecture matches the architecture
-     * reported by the current JVM; {@code false} otherwise.
-     *
-     * @see #getArchitecture(byte[], int)
+     * @param input PE file to inspect.
+     * @return true if the PE architecture matches the current JVM architecture.
+     * @throws IOException if the file cannot be read.
      */
-    public static boolean isCompatiblePE(byte[] header, int length) {
-        Architecture architecture = getArchitecture(header, length);
+    public static boolean isCompatiblePE(RandomAccessFile input)
+            throws IOException {
+
+        Architecture architecture = getArchitecture(input);
 
         if (architecture == null) {
             return false;
@@ -308,5 +292,84 @@ public final class PEUtil {
          * 64-bit ARM architecture (ARM64 / AArch64).
          */
         ARM64
+    }
+
+    /**
+     * Identifies the architecture of a PE binary directly from a file.
+     *
+     * Unlike the byte-array implementation, this method does not impose
+     * an arbitrary limit on the PE header offset.
+     *
+     * @param input Input file to inspect.
+     * @return Identified architecture, or null if invalid or unsupported.
+     * @throws IOException If the file cannot be read.
+     */
+    public static Architecture getArchitecture(RandomAccessFile input)
+            throws IOException {
+
+        long originalPosition = input.getFilePointer();
+
+        try {
+            long fileLength = input.length();
+
+            if (fileLength < DOS_HEADER_SIZE) {
+                return null;
+            }
+
+            // DOS signature: MZ
+            input.seek(0);
+
+            if (input.readUnsignedByte() != 'M'
+                    || input.readUnsignedByte() != 'Z') {
+                return null;
+            }
+
+            // Read e_lfanew at offset 0x3C.
+            input.seek(0x3C);
+
+            long peOffset = Integer.toUnsignedLong(
+                    Integer.reverseBytes(input.readInt())
+            );
+
+            // PE signature + COFF machine identifier.
+            if (peOffset < DOS_HEADER_SIZE
+                    || peOffset > fileLength - 6) {
+                return null;
+            }
+
+            input.seek(peOffset);
+
+            // PE signature: PE\0\0
+            if (input.readUnsignedByte() != 'P'
+                    || input.readUnsignedByte() != 'E'
+                    || input.readUnsignedByte() != 0
+                    || input.readUnsignedByte() != 0) {
+                return null;
+            }
+
+            // COFF Machine field (little-endian).
+            int machine = Short.reverseBytes(input.readShort()) & 0xFFFF;
+
+            switch (machine) {
+                case IMAGE_FILE_MACHINE_I386:
+                    return Architecture.X86;
+
+                case IMAGE_FILE_MACHINE_AMD64:
+                    return Architecture.X86_64;
+
+                case IMAGE_FILE_MACHINE_ARM:
+                case IMAGE_FILE_MACHINE_ARMNT:
+                    return Architecture.ARM32;
+
+                case IMAGE_FILE_MACHINE_ARM64:
+                    return Architecture.ARM64;
+
+                default:
+                    return null;
+            }
+
+        } finally {
+            input.seek(originalPosition);
+        }
     }
 }

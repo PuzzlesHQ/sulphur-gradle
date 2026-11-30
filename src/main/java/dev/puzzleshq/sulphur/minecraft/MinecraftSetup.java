@@ -460,46 +460,53 @@ public class MinecraftSetup {
                     continue;
                 }
 
-                // Read enough bytes for PE header inspection.
-                byte[] header = new byte[4096];
-                int headerLength = 0;
+                // Buffer the ZIP entry so that it can be inspected
+                // without consuming the original ZIP stream.
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 
-                while (headerLength < header.length) {
-                    int read = zip.read(
-                            header,
-                            headerLength,
-                            header.length - headerLength
-                    );
+                byte[] data = new byte[8192];
+                int read;
 
-                    if (read == -1) {
-                        break;
-                    }
-
-                    headerLength += read;
+                while ((read = zip.read(data)) != -1) {
+                    buffer.write(data, 0, read);
                 }
+
+                byte[] contents = buffer.toByteArray();
 
                 boolean compatible;
 
                 switch (OSUtil.osId) {
                     case "windows":
-                        compatible = PEUtil.isCompatiblePE(
-                                header,
-                                headerLength
+                        File tempFile = File.createTempFile(
+                                "sulphur-native",
+                                ".bin"
                         );
+
+                        try {
+                            Files.write(tempFile.toPath(), contents);
+
+                            try (RandomAccessFile input =
+                                         new RandomAccessFile(tempFile, "r")) {
+                                compatible = PEUtil.isCompatiblePE(input);
+                            }
+                        } finally {
+                            Files.deleteIfExists(tempFile.toPath());
+                        }
+
                         break;
 
                     case "linux":
                         compatible = ELFUtil.isCompatibleElf(
-                                header,
-                                headerLength
+                                contents,
+                                contents.length
                         );
                         break;
 
                     case "osx":
                     case "macos":
                         compatible = MachOUtil.isCompatibleMachO(
-                                header,
-                                headerLength
+                                contents,
+                                contents.length
                         );
                         break;
 
@@ -534,16 +541,7 @@ public class MinecraftSetup {
                     );
                 }
 
-                try (OutputStream out = Files.newOutputStream(outputPath)) {
-                    out.write(header, 0, headerLength);
-
-                    byte[] buffer = new byte[8192];
-                    int read;
-
-                    while ((read = zip.read(buffer)) != -1) {
-                        out.write(buffer, 0, read);
-                    }
-                }
+                Files.write(outputPath, contents);
             }
 
         } catch (IOException e) {
