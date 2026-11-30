@@ -55,8 +55,8 @@ public class VersionResolver {
 
         filename = filename.replaceAll("[^a-zA-Z0-9._-]", "_");
 
-        return filename.substring(0, Math.min(filename.length(), 64)) 
-            + "-" + sha256(url.toExternalForm());
+        return filename.substring(0, Math.min(filename.length(), 64))
+                + "-" + sha256(url.toExternalForm());
     }
 
     private static String sha256(String input) {

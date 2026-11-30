@@ -15,9 +15,7 @@ import dev.puzzleshq.sulphur.minecraft.manifest.version.client.libraries.Artifac
 import dev.puzzleshq.sulphur.minecraft.manifest.version.client.libraries.Library;
 import dev.puzzleshq.sulphur.transform.LocalMaven;
 import dev.puzzleshq.sulphur.transform.SulphurConfigurations;
-import dev.puzzleshq.sulphur.util.ELFUtil;
-import dev.puzzleshq.sulphur.util.FileUtil;
-import dev.puzzleshq.sulphur.util.OSUtil;
+import dev.puzzleshq.sulphur.util.*;
 import org.gradle.api.Project;
 import org.gradle.api.artifacts.dsl.DependencyHandler;
 import org.gradle.api.artifacts.result.ResolvedArtifactResult;
@@ -462,58 +460,88 @@ public class MinecraftSetup {
                     continue;
                 }
 
-                byte[] header = new byte[20];
-                int headerLength = 0;
+                File tempFile = File.createTempFile(
+                        "sulphur-native",
+                        ".bin"
+                );
 
-                while (headerLength < header.length) {
-                    int read = zip.read(
-                            header,
-                            headerLength,
-                            header.length - headerLength
-                    );
+                try {
+                    // Stream the ZIP entry to disk.
+                    try (OutputStream output = new FileOutputStream(tempFile)) {
+                        byte[] data = new byte[8192];
+                        int read;
 
-                    if (read == -1) {
-                        break;
+                        while ((read = zip.read(data)) != -1) {
+                            output.write(data, 0, read);
+                        }
                     }
 
-                    headerLength += read;
-                }
+                    boolean compatible;
 
-                if (!ELFUtil.isCompatibleElf(header, headerLength)) {
-                    System.out.println(
-                            "Skipping incompatible native binary: " + name
-                    );
-                    continue;
-                }
+                    switch (OSUtil.osId) {
+                        case "windows":
+                            try (RandomAccessFile input =
+                                         new RandomAccessFile(tempFile, "r")) {
+                                compatible = PEUtil.isCompatiblePE(input);
+                            }
+                            break;
 
-                Path outputPath = nativeRoot.resolve(name)
-                        .toAbsolutePath()
-                        .normalize();
+                        case "linux":
+                            byte[] elfHeader = Files.readAllBytes(tempFile.toPath());
 
-                if (!outputPath.startsWith(nativeRoot)) {
-                    throw new IOException(
-                            "Invalid native archive entry: " + name
-                    );
-                }
+                            compatible = ELFUtil.isCompatibleElf(
+                                    elfHeader,
+                                    elfHeader.length
+                            );
+                            break;
 
-                File output = outputPath.toFile();
-                File parent = output.getParentFile();
+                        case "osx":
+                        case "macos":
+                            byte[] machOHeader = Files.readAllBytes(tempFile.toPath());
 
-                if (!parent.isDirectory() && !parent.mkdirs()) {
-                    throw new IOException(
-                            "Could not create directory: " + parent
-                    );
-                }
+                            compatible = MachOUtil.isCompatibleMachO(machOHeader, machOHeader.length
+                            );
+                            break;
 
-                try (OutputStream out = Files.newOutputStream(outputPath)) {
-                    out.write(header, 0, headerLength);
-
-                    byte[] buffer = new byte[8192];
-                    int read;
-
-                    while ((read = zip.read(buffer)) != -1) {
-                        out.write(buffer, 0, read);
+                        default:
+                            compatible = false;
+                            break;
                     }
+
+                    if (!compatible) {
+                        System.out.println(
+                                "Skipping incompatible native binary: " + name
+                        );
+                        continue;
+                    }
+
+                    Path outputPath = nativeRoot.resolve(name)
+                            .toAbsolutePath()
+                            .normalize();
+
+                    if (!outputPath.startsWith(nativeRoot)) {
+                        throw new IOException(
+                                "Invalid native archive entry: " + name
+                        );
+                    }
+
+                    File output = outputPath.toFile();
+                    File parent = output.getParentFile();
+
+                    if (!parent.isDirectory() && !parent.mkdirs()) {
+                        throw new IOException(
+                                "Could not create directory: " + parent
+                        );
+                    }
+
+                    Files.copy(
+                            tempFile.toPath(),
+                            outputPath,
+                            StandardCopyOption.REPLACE_EXISTING
+                    );
+
+                } finally {
+                    Files.deleteIfExists(tempFile.toPath());
                 }
             }
 
